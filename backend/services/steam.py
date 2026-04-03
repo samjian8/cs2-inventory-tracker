@@ -7,11 +7,19 @@ OpenID flow:
   3. Call verify_callback() to confirm with Steam and extract SteamID64
   4. Optionally call get_player_summary() to fetch display name / avatar
 """
+import logging
 import re
+import time
 from urllib.parse import urlencode
 from typing import Optional
 
 import httpx
+
+logger = logging.getLogger(__name__)
+
+# Per-user inventory cache: {steam_id: (fetched_at, items)}
+_inventory_cache: dict[str, tuple[float, list[dict]]] = {}
+_INVENTORY_CACHE_TTL = 600  # 10 minutes
 
 STEAM_OPENID_URL = "https://steamcommunity.com/openid/login"
 _STEAM_ID_RE = re.compile(r"https://steamcommunity\.com/openid/id/(\d+)$")
@@ -46,6 +54,95 @@ async def verify_callback(params: dict) -> Optional[str]:
     claimed_id = params.get("openid.claimed_id", "")
     match = _STEAM_ID_RE.match(claimed_id)
     return match.group(1) if match else None
+
+
+async def get_inventory(steam_id: str) -> list[dict]:
+    """
+    Fetch a user's CS2 inventory from the Steam community endpoint.
+    Returns a list of dicts with asset_id, market_hash_name, and icon_url.
+    Results are cached per user for 10 minutes.
+    Raises httpx.HTTPStatusError on non-200 (e.g. 403 private inventory).
+    """
+    cached = _inventory_cache.get(steam_id)
+    if cached and (time.monotonic() - cached[0]) < _INVENTORY_CACHE_TTL:
+        return cached[1]
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/124.0.0.0 Safari/537.36"
+        ),
+        "Referer": "https://steamcommunity.com/",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    profile_url = f"https://steamcommunity.com/profiles/{steam_id}/inventory/"
+    api_url = f"https://steamcommunity.com/inventory/{steam_id}/730/2"
+
+    all_assets: list[dict] = []
+    desc_map: dict[tuple[str, str], dict] = {}
+
+    async with httpx.AsyncClient(
+        timeout=20,
+        headers=headers,
+        follow_redirects=True,
+    ) as client:
+        # Visit the profile inventory page first to get session cookies.
+        await client.get(
+            profile_url,
+            headers={
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            },
+        )
+
+        start_assetid: Optional[str] = None
+        while True:
+            params: dict = {"l": "english", "count": 75}
+            if start_assetid:
+                params["start_assetid"] = start_assetid
+
+            resp = await client.get(
+                api_url,
+                params=params,
+                headers={
+                    "Referer": profile_url,
+                    "Accept": "application/json",
+                },
+            )
+            resp.raise_for_status()
+
+            data = resp.json()
+            if not data:
+                break
+
+            all_assets.extend(data.get("assets", []))
+            for d in data.get("descriptions", []):
+                key = (d.get("classid", ""), d.get("instanceid", ""))
+                desc_map[key] = d
+
+            # If more_items is truthy, Steam provides last_assetid for the next page
+            if not data.get("more_items"):
+                break
+            start_assetid = data.get("last_assetid")
+            if not start_assetid:
+                break
+
+    items: list[dict] = []
+    for asset in all_assets:
+        key = (asset.get("classid", ""), asset.get("instanceid", ""))
+        desc = desc_map.get(key, {})
+
+        icon = desc.get("icon_url", "")
+        icon_url = f"https://steamcommunity-a.akamaihd.net/economy/image/{icon}" if icon else None
+
+        items.append({
+            "asset_id": asset.get("assetid"),
+            "market_hash_name": desc.get("market_hash_name", ""),
+            "icon_url": icon_url,
+        })
+
+    _inventory_cache[steam_id] = (time.monotonic(), items)
+    return items
 
 
 async def get_player_summary(steam_id: str, api_key: str) -> dict:
