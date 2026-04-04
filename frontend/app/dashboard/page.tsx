@@ -114,6 +114,16 @@ export default function Dashboard() {
             <span className="font-semibold text-white">CS2 Portfolio</span>
           </div>
 
+          <nav className="hidden sm:flex items-center gap-1 text-sm">
+            <span className="rounded px-3 py-1.5 text-white font-medium">Portfolio</span>
+            <a
+              href="/invest"
+              className="rounded px-3 py-1.5 text-gray-400 hover:text-white transition"
+            >
+              Market Screener
+            </a>
+          </nav>
+
           <div className="flex items-center gap-4">
             {user?.avatar_url && (
               // eslint-disable-next-line @next/next/no-img-element

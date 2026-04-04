@@ -8,6 +8,10 @@ class Settings(BaseSettings):
     supabase_url: str
     supabase_service_key: str
     steam_api_key: str = ""
+    # Steam pricehistory requires an authenticated session.
+    # Get this from your browser: steamcommunity.com → DevTools → Application
+    # → Cookies → steamcommunity.com → steamLoginSecure (copy the Value).
+    steam_session_cookie: str = ""
     jwt_secret: str
     frontend_url: str = "http://localhost:3000"
     backend_url: str = "http://localhost:8000"
