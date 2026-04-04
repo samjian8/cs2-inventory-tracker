@@ -18,6 +18,7 @@ Seeding strategy (from CLAUDE.md):
 """
 import asyncio
 import logging
+import time
 from typing import Optional
 from urllib.parse import unquote
 
@@ -41,6 +42,7 @@ _seeding_in_progress = False
 _seeded_count = 0         # tracks progress for the status endpoint
 
 
+
 class SignalResponse(BaseModel):
     market_hash_name: str
     current_price_usd: float
@@ -56,10 +58,18 @@ class SignalResponse(BaseModel):
     yr_low_usd: Optional[float]
     trend_14d_pct_per_day: Optional[float]
     data_points: int
+    days_since_last_trade: Optional[int]
 
 
 def _signal_to_response(sig: ItemSignal) -> SignalResponse:
     return SignalResponse(**sig.__dict__)
+
+
+# Screener result cache — avoids re-running 150+ DB queries + signal computation
+# on every request. Signals only change meaningfully once daily, so 1 hour is fine.
+_SCREENER_CACHE_TTL = 3600  # 1 hour
+_screener_cache: list[SignalResponse] = []
+_screener_cached_at: float = 0.0
 
 
 def _read_history_for_one(name: str) -> list[dict]:
@@ -131,6 +141,7 @@ async def screener_status(_current_user: dict = Depends(get_current_user)):
 async def screener(
     limit: int = Query(default=50, ge=1, le=SCREENER_LIMIT_MAX),
     min_price_usd: float = Query(default=1.0, ge=0),
+    force: bool = Query(default=False),
     _current_user: dict = Depends(get_current_user),
 ):
     """
@@ -142,7 +153,10 @@ async def screener(
 
     - min_price_usd: filter out items below this price (default $1)
     - limit: how many results to return (max 200)
+    - force: bypass the server-side cache and recompute
     """
+    global _screener_cache, _screener_cached_at
+
     # 1. Load current prices from CSGOTrader (1-hour in-memory cache)
     prices = await pricing_service.get_prices()
 
@@ -153,7 +167,7 @@ async def screener(
             (name, p)
             for name in prices
             if (p := pricing_service.extract_price(prices, name)) is not None
-            and min_price_usd <= p <= SEED_MAX_PRICE
+            and p <= SEED_MAX_PRICE
         ),
         key=lambda x: x[1],
         reverse=True,
@@ -165,19 +179,29 @@ async def screener(
         logger.info("Kicking off background seed for %d items", len(top_names))
         asyncio.create_task(_seed_top_items(top_names))
 
-    # 4. Read history + compute signals directly for ranked items.
-    #    No need to list seeded names first — just try each item.
-    #    Read more than `limit` since some won't have enough data.
+    # 4. Return from cache if fresh and not a forced refresh
+    cache_age = time.monotonic() - _screener_cached_at
+    if not force and _screener_cache and cache_age < _SCREENER_CACHE_TTL:
+        logger.debug("Screener cache hit (age %.0fs)", cache_age)
+        filtered = [r for r in _screener_cache if r.current_price_usd >= min_price_usd]
+        return filtered[:limit]
+
+    # 5. Cache miss — read history + compute signals for all ranked items.
+    #    We check more than SEED_WAVE_2 entries (some won't have enough data),
+    #    and cache the full scored list so any limit/min_price combo is served cheaply.
     items_input = []
-    check_count = min(len(ranked), limit * 3)
-    for name, price in ranked[:check_count]:
+    for name, price in ranked:
         rows = _read_history_for_one(name)
         if len(rows) >= 14:
             items_input.append((name, rows, price))
 
     signals = compute_signals_bulk(items_input)
+    _screener_cache = [_signal_to_response(sig) for sig in signals]
+    _screener_cached_at = time.monotonic()
+    logger.info("Screener cache populated: %d items scored", len(_screener_cache))
 
-    return [_signal_to_response(sig) for sig in signals[:limit]]
+    filtered = [r for r in _screener_cache if r.current_price_usd >= min_price_usd]
+    return filtered[:limit]
 
 
 @router.get("/item/{market_hash_name:path}", response_model=SignalResponse)

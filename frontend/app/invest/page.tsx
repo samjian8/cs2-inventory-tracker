@@ -6,6 +6,11 @@ import { getToken, isLoggedIn } from "@/lib/auth";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
+// Module-level cache — survives navigation within the session
+const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+let cachedRows: SignalRow[] | null = null;
+let cachedAt: number | null = null;
+
 type SignalRow = {
   market_hash_name: string;
   current_price_usd: number;
@@ -115,8 +120,9 @@ function SortHeader({
 
 export default function InvestPage() {
   const router = useRouter();
-  const [rows, setRows] = useState<SignalRow[]>([]);
-  const [loadState, setLoadState] = useState<LoadState>("idle");
+  const isCacheHit = cachedRows !== null && cachedAt !== null && Date.now() - cachedAt < CACHE_TTL_MS;
+  const [rows, setRows] = useState<SignalRow[]>(cachedRows ?? []);
+  const [loadState, setLoadState] = useState<LoadState>(isCacheHit ? "loaded" : "idle");
   const [seedStatus, setSeedStatus] = useState<SeedStatus>(null);
   const [sortKey, setSortKey] = useState<SortKey>("signal_score");
   const [minPrice, setMinPrice] = useState(1);
@@ -132,16 +138,23 @@ export default function InvestPage() {
     } catch { /* non-critical */ }
   }, []);
 
-  const fetchScreener = useCallback(async () => {
+  const fetchScreener = useCallback(async (force = false) => {
     if (!isLoggedIn()) {
       setLoadState("unauthed");
+      return;
+    }
+    // Use cache if fresh and not a forced refresh
+    if (!force && cachedRows !== null && cachedAt !== null && Date.now() - cachedAt < CACHE_TTL_MS) {
+      setRows(cachedRows);
+      setLoadState("loaded");
       return;
     }
     setLoadState("loading");
     try {
       const token = getToken();
+      const url = `${API_URL}/signals/screener?limit=${limit}&min_price_usd=${minPrice}${force ? "&force=true" : ""}`;
       const [res] = await Promise.all([
-        fetch(`${API_URL}/signals/screener?limit=${limit}&min_price_usd=${minPrice}`, {
+        fetch(url, {
           headers: { Authorization: `Bearer ${token}` },
         }),
         fetchStatus(),
@@ -152,6 +165,8 @@ export default function InvestPage() {
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: SignalRow[] = await res.json();
+      cachedRows = data;
+      cachedAt = Date.now();
       setRows(data);
       setLoadState(data.length === 0 ? "seeding" : "loaded");
     } catch {
@@ -164,8 +179,11 @@ export default function InvestPage() {
       router.replace("/");
       return;
     }
-    fetchScreener();
-  }, [router, fetchScreener]);
+    // isCacheHit is captured at render time — skip fetch if we already populated from cache
+    if (!isCacheHit) {
+      fetchScreener();
+    }
+  }, [router, fetchScreener, isCacheHit]);
 
   // Auto-poll every 20s while seeding so results appear without manual refresh
   useEffect(() => {
@@ -258,7 +276,7 @@ export default function InvestPage() {
             </select>
           </div>
           <button
-            onClick={fetchScreener}
+            onClick={() => fetchScreener(true)}
             disabled={loadState === "loading"}
             className="ml-auto rounded-md bg-accent px-4 py-1.5 text-sm font-medium text-surface hover:bg-accent-hover disabled:opacity-50 transition"
           >
