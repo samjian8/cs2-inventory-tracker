@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { fetchMe, clearToken, getToken, isLoggedIn } from "@/lib/auth";
+import PortfolioChart, { SnapshotPoint } from "@/components/PortfolioChart";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -20,6 +21,15 @@ type InventoryItem = {
   current_price_usd: number | null;
   cost_basis_usd: number | null;
 };
+
+async function fetchSnapshots(apiUrl: string): Promise<SnapshotPoint[]> {
+  const token = getToken();
+  const res = await fetch(`${apiUrl}/snapshots`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return [];
+  return res.json();
+}
 
 async function fetchInventory(apiUrl: string): Promise<InventoryItem[] | "private" | "no_api_key" | "error"> {
   const token = getToken();
@@ -49,6 +59,7 @@ export default function Dashboard() {
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [items, setItems] = useState<InventoryItem[]>([]);
+  const [snapshots, setSnapshots] = useState<SnapshotPoint[]>([]);
   const [inventoryState, setInventoryState] = useState<
     "loading" | "loaded" | "private" | "no_api_key" | "error"
   >("loading");
@@ -66,6 +77,8 @@ export default function Dashboard() {
       }
       setUser(data);
     });
+
+    fetchSnapshots(API_URL).then(setSnapshots);
 
     fetchInventory(API_URL).then((result) => {
       if (result === "private" || result === "error") {
@@ -124,7 +137,7 @@ export default function Dashboard() {
       </header>
 
       <main className="mx-auto max-w-6xl px-6 py-8">
-        {/* Portfolio total */}
+        {/* Portfolio total + chart */}
         {inventoryState === "loaded" && items.length > 0 && (
           <div className="mb-8 rounded-xl border border-white/5 bg-surface-raised px-6 py-5">
             <p className="text-xs font-medium uppercase tracking-widest text-gray-500">
@@ -137,6 +150,9 @@ export default function Dashboard() {
               {items.length} items &middot; {pricedCount} priced &middot; prices
               from CSGOTrader (updated daily)
             </p>
+            <div className="mt-6">
+              <PortfolioChart data={snapshots} />
+            </div>
           </div>
         )}
 

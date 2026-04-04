@@ -6,8 +6,13 @@ GET /inventory/sync
   - Looks up current prices from CSGOTrader
   - Upserts items into inventory_items table
   - Returns enriched item list
+
+Steam is rate-limited, so inventory results are cached in-process for
+CACHE_TTL seconds per user. Repeated dashboard loads within that window
+return the cached result without hitting Steam again.
 """
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -24,6 +29,10 @@ from ..services import pricing as pricing_service
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
 
+CACHE_TTL = 600  # 10 minutes
+# { user_id: (fetched_at_monotonic, list[InventoryItem]) }
+_inventory_cache: dict[str, tuple[float, list]] = {}
+
 
 class InventoryItem(BaseModel):
     asset_id: str
@@ -37,6 +46,12 @@ class InventoryItem(BaseModel):
 async def sync_inventory(current_user: dict = Depends(get_current_user)):
     user_id: str = current_user["sub"]
     steam_id: str = current_user["steam_id"]
+
+    # 0. Return cached result if still fresh
+    cached = _inventory_cache.get(user_id)
+    if cached and (time.monotonic() - cached[0]) < CACHE_TTL:
+        logger.info("inventory cache hit for user %s", user_id)
+        return cached[1]
 
     # 1. Fetch inventory from Steam
     try:
@@ -117,4 +132,5 @@ async def sync_inventory(current_user: dict = Depends(get_current_user)):
             )
         )
 
+    _inventory_cache[user_id] = (time.monotonic(), result)
     return result

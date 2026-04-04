@@ -5,3 +5,6 @@ python-dotenv==1.0.1
 pydantic-settings==2.5.2
 python-jose[cryptography]==3.3.0
 supabase==2.9.0
+apscheduler==3.10.4
+pytest
+pytest-asyncio
