@@ -25,9 +25,9 @@ from urllib.parse import unquote
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from ..database import get_supabase
 from ..deps import get_current_user
 from ..services import history as history_service
+from ..services.history import read_cached_bulk
 from ..services import pricing as pricing_service
 from ..services.analysis import ItemSignal, compute_signal, compute_signals_bulk
 
@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/signals", tags=["signals"])
 
 SEED_WAVE_1 = 100         # seed these on first screener load (fast, ~2.5 min)
-SEED_WAVE_2 = 500         # expand to this in a background second pass
+SEED_WAVE_2 = 200         # expand to this in a background second pass
 SCREENER_LIMIT_MAX = 200  # maximum items the screener will return
 _seeding_in_progress = False
 _seeded_count = 0         # tracks progress for the status endpoint
@@ -70,23 +70,6 @@ def _signal_to_response(sig: ItemSignal) -> SignalResponse:
 _SCREENER_CACHE_TTL = 3600  # 1 hour
 _screener_cache: list[SignalResponse] = []
 _screener_cached_at: float = 0.0
-
-
-def _read_history_for_one(name: str) -> list[dict]:
-    """Read last 365 rows of cached history for a single item."""
-    db = get_supabase()
-    result = (
-        db.table("item_price_history")
-        .select("market_hash_name, price_date, price_usd, volume")
-        .eq("market_hash_name", name)
-        .order("price_date", desc=True)
-        .limit(365)
-        .execute()
-    )
-    rows = result.data or []
-    if rows:
-        rows.reverse()
-    return rows
 
 
 
@@ -186,14 +169,16 @@ async def screener(
         filtered = [r for r in _screener_cache if r.current_price_usd >= min_price_usd]
         return filtered[:limit]
 
-    # 5. Cache miss — read history + compute signals for all ranked items.
-    #    We check more than SEED_WAVE_2 entries (some won't have enough data),
-    #    and cache the full scored list so any limit/min_price combo is served cheaply.
-    items_input = []
-    for name, price in ranked:
-        rows = _read_history_for_one(name)
-        if len(rows) >= 14:
-            items_input.append((name, rows, price))
+    # 5. Cache miss — read history for all ranked items in a single DB query,
+    #    then compute signals. Cache the full list so any limit/min_price is cheap.
+    ranked_names = [name for name, _ in ranked]
+    price_map = {name: price for name, price in ranked}
+    history_bulk = read_cached_bulk(ranked_names)
+    items_input = [
+        (name, rows, price_map[name])
+        for name, rows in history_bulk.items()
+        if len(rows) >= 14
+    ]
 
     signals = compute_signals_bulk(items_input)
     _screener_cache = [_signal_to_response(sig) for sig in signals]

@@ -5,6 +5,15 @@ Fetches from the Steam market price history endpoint and caches results
 in the item_price_history Supabase table. Re-fetches only when the most
 recent entry for a given item is older than STALE_DAYS days.
 
+Schema (after migration):
+  item_price_history:
+    market_hash_name text, price_date date, price_usd numeric, volume int
+    PRIMARY KEY (market_hash_name, price_date)   -- no id UUID, no fetched_at
+
+  item_price_cache_meta:
+    market_hash_name text PRIMARY KEY, last_fetched_at timestamptz
+    -- staleness tracking lives here, one row per item
+
 Steam endpoint (free, no key):
   https://steamcommunity.com/market/pricehistory/?appid=730&market_hash_name={name}
 
@@ -86,7 +95,6 @@ async def _fetch_from_steam(market_hash_name: str) -> list[dict]:
                     "price_date": price_date.isoformat(),
                     "price_usd": float(entry[1]),
                     "volume": int(entry[2]) if entry[2] else None,
-                    "fetched_at": datetime.now(timezone.utc).isoformat(),
                 }
             )
         except (ValueError, TypeError):
@@ -96,29 +104,40 @@ async def _fetch_from_steam(market_hash_name: str) -> list[dict]:
 
 
 def _is_stale(market_hash_name: str) -> bool:
-    """Return True if the item has no cache entry or its freshest fetch is old."""
+    """Return True if the item has no cache entry or its last fetch is old."""
     db = get_supabase()
     result = (
-        db.table("item_price_history")
-        .select("fetched_at")
+        db.table("item_price_cache_meta")
+        .select("last_fetched_at")
         .eq("market_hash_name", market_hash_name)
-        .order("fetched_at", desc=True)
         .limit(1)
         .execute()
     )
     if not result.data:
         return True
-    fetched_at_str = result.data[0]["fetched_at"]
     try:
-        fetched_at = datetime.fromisoformat(fetched_at_str.replace("Z", "+00:00"))
-    except ValueError:
+        fetched_at = datetime.fromisoformat(
+            result.data[0]["last_fetched_at"].replace("Z", "+00:00")
+        )
+    except (ValueError, KeyError):
         return True
-    threshold = datetime.now(timezone.utc) - timedelta(days=STALE_DAYS)
-    return fetched_at < threshold
+    return fetched_at < datetime.now(timezone.utc) - timedelta(days=STALE_DAYS)
+
+
+def _update_meta(market_hash_name: str) -> None:
+    """Upsert a single row into item_price_cache_meta to mark the item as freshly fetched."""
+    db = get_supabase()
+    db.table("item_price_cache_meta").upsert(
+        {
+            "market_hash_name": market_hash_name,
+            "last_fetched_at": datetime.now(timezone.utc).isoformat(),
+        },
+        on_conflict="market_hash_name",
+    ).execute()
 
 
 def _read_cached(market_hash_name: str) -> list[dict]:
-    """Return cached rows for an item (up to 1 year), ordered by date."""
+    """Return cached rows for an item (up to 1 year), ordered by date ascending."""
     db = get_supabase()
     result = (
         db.table("item_price_history")
@@ -129,7 +148,7 @@ def _read_cached(market_hash_name: str) -> list[dict]:
         .execute()
     )
     rows = result.data or []
-    rows.reverse()  # back to ascending
+    rows.reverse()
     return rows
 
 
@@ -137,13 +156,15 @@ def _upsert_rows(rows: list[dict]) -> None:
     if not rows:
         return
     db = get_supabase()
-    # Batch upsert in chunks to avoid request size limits
     CHUNK = 500
     for i in range(0, len(rows), CHUNK):
         db.table("item_price_history").upsert(
             rows[i : i + CHUNK],
             on_conflict="market_hash_name,price_date",
         ).execute()
+    # Mark the item as freshly fetched in the metadata table
+    if rows:
+        _update_meta(rows[0]["market_hash_name"])
 
 
 async def get_price_history(market_hash_name: str) -> list[dict]:
@@ -168,6 +189,33 @@ async def get_price_history(market_hash_name: str) -> list[dict]:
             logger.warning("Steam history connection error for %r: %s", market_hash_name, exc)
 
     return _read_cached(market_hash_name)
+
+
+def read_cached_bulk(market_hash_names: list[str]) -> dict[str, list[dict]]:
+    """
+    Fetch cached history for multiple items in a single DB query.
+    Returns a dict mapping market_hash_name -> list of rows (ascending date).
+    Items with no data are omitted from the result.
+    """
+    if not market_hash_names:
+        return {}
+    db = get_supabase()
+    result = (
+        db.table("item_price_history")
+        .select("market_hash_name, price_date, price_usd, volume")
+        .in_("market_hash_name", market_hash_names)
+        .order("price_date", desc=False)
+        .execute()
+    )
+    rows = result.data or []
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        name = row["market_hash_name"]
+        grouped.setdefault(name, []).append(
+            {"price_date": row["price_date"], "price_usd": row["price_usd"], "volume": row["volume"]}
+        )
+    # Trim to last 365 rows per item (data already ascending from DB)
+    return {name: item_rows[-365:] for name, item_rows in grouped.items()}
 
 
 async def seed_history_for_names(names: list[str], delay_seconds: float = 1.5) -> None:
