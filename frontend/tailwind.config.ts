@@ -10,15 +10,14 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        // CS2 / dark UI palette
         surface: {
-          DEFAULT: "#0f0f11",
-          raised: "#1a1a1f",
-          overlay: "#222228",
+          DEFAULT: "#0d1117",   // deep navy-black
+          raised: "#161e2e",    // clearly distinct card level
+          overlay: "#1e2a40",   // hover / overlay level
         },
         accent: {
-          DEFAULT: "#e8a138",  // CS2 gold
-          hover: "#f5b547",
+          DEFAULT: "#6366f1",   // indigo-500
+          hover: "#818cf8",     // indigo-400
         },
       },
       fontFamily: {

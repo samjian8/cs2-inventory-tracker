@@ -167,18 +167,34 @@ def _upsert_rows(rows: list[dict]) -> None:
         _update_meta(rows[0]["market_hash_name"])
 
 
+def _get_fresh_names(names: list[str]) -> set[str]:
+    """Return the subset of names whose cache is still fresh (fetched within STALE_DAYS)."""
+    if not names:
+        return set()
+    db = get_supabase()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=STALE_DAYS)).isoformat()
+    result = (
+        db.table("item_price_cache_meta")
+        .select("market_hash_name")
+        .in_("market_hash_name", names)
+        .gte("last_fetched_at", cutoff)
+        .execute()
+    )
+    return {row["market_hash_name"] for row in (result.data or [])}
+
+
 async def get_price_history(market_hash_name: str) -> list[dict]:
     """
     Return price history for one item.
     Fetches from Steam and caches in Supabase if stale; otherwise returns cache.
     Each row: {price_date: str, price_usd: float, volume: int|None}
     """
-    if _is_stale(market_hash_name):
+    if await asyncio.to_thread(_is_stale, market_hash_name):
         logger.info("Fetching Steam history for %r", market_hash_name)
         try:
             rows = await _fetch_from_steam(market_hash_name)
             if rows:
-                _upsert_rows(rows)
+                await asyncio.to_thread(_upsert_rows, rows)
         except httpx.HTTPStatusError as exc:
             logger.warning(
                 "Steam history fetch failed for %r: HTTP %s",
@@ -188,7 +204,7 @@ async def get_price_history(market_hash_name: str) -> list[dict]:
         except httpx.RequestError as exc:
             logger.warning("Steam history connection error for %r: %s", market_hash_name, exc)
 
-    return _read_cached(market_hash_name)
+    return await asyncio.to_thread(_read_cached, market_hash_name)
 
 
 def read_cached_bulk(market_hash_names: list[str]) -> dict[str, list[dict]]:
@@ -200,10 +216,12 @@ def read_cached_bulk(market_hash_names: list[str]) -> dict[str, list[dict]]:
     if not market_hash_names:
         return {}
     db = get_supabase()
+    cutoff = (datetime.now(timezone.utc).date() - timedelta(days=365)).isoformat()
     result = (
         db.table("item_price_history")
         .select("market_hash_name, price_date, price_usd, volume")
         .in_("market_hash_name", market_hash_names)
+        .gte("price_date", cutoff)
         .order("price_date", desc=False)
         .execute()
     )
@@ -214,8 +232,7 @@ def read_cached_bulk(market_hash_names: list[str]) -> dict[str, list[dict]]:
         grouped.setdefault(name, []).append(
             {"price_date": row["price_date"], "price_usd": row["price_usd"], "volume": row["volume"]}
         )
-    # Trim to last 365 rows per item (data already ascending from DB)
-    return {name: item_rows[-365:] for name, item_rows in grouped.items()}
+    return grouped
 
 
 async def seed_history_for_names(names: list[str], delay_seconds: float = 1.5) -> None:
@@ -224,12 +241,13 @@ async def seed_history_for_names(names: list[str], delay_seconds: float = 1.5) -
     Introduces a delay between requests to respect Steam rate limits.
     Only fetches items that are actually stale.
     """
+    fresh = await asyncio.to_thread(_get_fresh_names, names)
     for name in names:
-        if _is_stale(name):
+        if name not in fresh:
             try:
                 rows = await _fetch_from_steam(name)
                 if rows:
-                    _upsert_rows(rows)
+                    await asyncio.to_thread(_upsert_rows, rows)
                     logger.info("Seeded history for %r (%d rows)", name, len(rows))
                 await asyncio.sleep(delay_seconds)
             except Exception as exc:

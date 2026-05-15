@@ -109,6 +109,16 @@ async def get_inventory(steam_id: str) -> list[dict]:
                     "Accept": "application/json",
                 },
             )
+
+            if resp.status_code == 429:
+                if cached:
+                    logger.warning(
+                        "Steam rate-limited inventory fetch for %s; returning stale cache",
+                        steam_id,
+                    )
+                    return cached[1]
+                resp.raise_for_status()
+
             resp.raise_for_status()
 
             data = resp.json()

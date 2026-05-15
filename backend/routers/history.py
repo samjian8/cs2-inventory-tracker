@@ -9,10 +9,11 @@ import logging
 from typing import Optional
 from urllib.parse import unquote
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ..config import settings
+from ..deps import get_current_user
 from ..services import history as history_service
 from ..services import pricing as pricing_service
 from ..services.analysis import compute_signal
@@ -23,7 +24,7 @@ router = APIRouter(prefix="/history", tags=["history"])
 
 
 @router.get("/_debug")
-async def debug_fetch():
+async def debug_fetch(_current_user: dict = Depends(get_current_user)):
     """
     Diagnostic: fetch + upsert one known-good item end-to-end.
     Hit http://localhost:8000/history/_debug in a browser.

@@ -18,10 +18,11 @@ from typing import Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
+from ..config import settings
 from ..database import get_supabase
 from ..deps import get_current_user
 from ..services import steam as steam_service
@@ -40,6 +41,36 @@ class InventoryItem(BaseModel):
     icon_url: Optional[str]
     current_price_usd: Optional[float]
     cost_basis_usd: Optional[float]
+
+
+class CostBasisUpdate(BaseModel):
+    cost_basis_usd: Optional[float] = Field(None, ge=0)
+
+
+@router.patch("/{asset_id}/cost-basis")
+async def update_cost_basis(
+    asset_id: str,
+    body: CostBasisUpdate,
+    current_user: dict = Depends(get_current_user),
+):
+    user_id: str = current_user["sub"]
+    db = get_supabase()
+
+    result = (
+        db.table("inventory_items")
+        .update({"cost_basis_usd": body.cost_basis_usd})
+        .eq("user_id", user_id)
+        .eq("asset_id", asset_id)
+        .execute()
+    )
+
+    if not result.data:
+        raise HTTPException(status_code=404, detail="Item not found.")
+
+    # Invalidate cached inventory so next sync returns fresh data
+    _inventory_cache.pop(user_id, None)
+
+    return {"asset_id": asset_id, "cost_basis_usd": body.cost_basis_usd}
 
 
 @router.get("/sync", response_model=list[InventoryItem])
@@ -62,6 +93,14 @@ async def sync_inventory(current_user: dict = Depends(get_current_user)):
             exc.response.status_code,
             exc.response.text[:200],
         )
+        if exc.response.status_code == 429:
+            if cached:
+                logger.warning("Serving stale inventory for user %s due to Steam rate limit", user_id)
+                return cached[1]
+            raise HTTPException(
+                status_code=429,
+                detail="Steam is rate-limiting requests. Wait a few minutes and try again.",
+            )
         if exc.response.status_code == 403:
             body = exc.response.text.lower()
             if not settings.steam_api_key or "forbidden" in body or "apikey" in body or "key" in body:
@@ -82,6 +121,7 @@ async def sync_inventory(current_user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=502, detail="Could not reach Steam.")
 
     if not raw_items:
+        _inventory_cache[user_id] = (time.monotonic(), [])
         return []
 
     # 2. Load prices
@@ -100,8 +140,9 @@ async def sync_inventory(current_user: dict = Depends(get_current_user)):
         for row in (existing.data or [])
     }
 
-    # 4. Upsert all items into inventory_items
+    # 4. Upsert all items into inventory_items, then purge items no longer in inventory
     now = datetime.now(timezone.utc).isoformat()
+    current_asset_ids = [item["asset_id"] for item in raw_items]
     upsert_rows = [
         {
             "user_id": user_id,
@@ -115,6 +156,10 @@ async def sync_inventory(current_user: dict = Depends(get_current_user)):
     db.table("inventory_items").upsert(
         upsert_rows,
         on_conflict="user_id,asset_id",
+    ).execute()
+    # Remove items the user no longer owns (sold / traded away)
+    db.table("inventory_items").delete().eq("user_id", user_id).not_.in_(
+        "asset_id", current_asset_ids
     ).execute()
 
     # 5. Build enriched response

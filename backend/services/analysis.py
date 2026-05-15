@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import statistics
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 # (date, price_usd, volume) — canonical parsed row type used throughout
@@ -124,7 +124,7 @@ def compute_signal(
     current = current_price_usd if current_price_usd and current_price_usd > 0 else prices[-1]
 
     # --- Liquidity gate: days since the most recent trade ---
-    days_since_last_trade: Optional[int] = (date.today() - most_recent_date).days
+    days_since_last_trade: Optional[int] = (datetime.now(timezone.utc).date() - most_recent_date).days
 
     # --- VWAP moving averages (calendar-day windows, not row count) ---
     w30 = _entries_in_window(parsed, most_recent_date, 30)

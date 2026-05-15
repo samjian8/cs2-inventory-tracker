@@ -210,3 +210,7 @@ __marimo__/
 node_modules/
 .next/
 
+# Nested project directories (separate repos, not submodules)
+/resume-maker/
+/spotSpot/
+

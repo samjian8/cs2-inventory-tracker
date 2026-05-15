@@ -39,6 +39,7 @@ SEED_WAVE_1 = 100         # seed these on first screener load (fast, ~2.5 min)
 SEED_WAVE_2 = 200         # expand to this in a background second pass
 SCREENER_LIMIT_MAX = 200  # maximum items the screener will return
 _seeding_in_progress = False
+_seeded_once = False      # ensures the seed task only fires once per process lifetime
 _seeded_count = 0         # tracks progress for the status endpoint
 
 
@@ -75,17 +76,20 @@ _screener_cached_at: float = 0.0
 
 
 async def _seed_top_items(top_names: list[str]) -> None:
-    global _seeding_in_progress, _seeded_count
+    global _seeding_in_progress, _seeded_once, _seeded_count
     _seeding_in_progress = True
+    _seeded_count = 0
     logger.info("=== Seed task started: %d items ===", len(top_names))
     try:
+        # One DB query to find all fresh items instead of N per-item queries
+        fresh = await asyncio.to_thread(history_service._get_fresh_names, top_names)
         for i, name in enumerate(top_names):
-            if history_service._is_stale(name):
+            if name not in fresh:
                 logger.info("[%d/%d] Fetching %r", i + 1, len(top_names), name)
                 try:
                     rows = await history_service._fetch_from_steam(name)
                     if rows:
-                        history_service._upsert_rows(rows)
+                        await asyncio.to_thread(history_service._upsert_rows, rows)
                         logger.info("[%d/%d] Seeded %r (%d rows)", i + 1, len(top_names), name, len(rows))
                     else:
                         logger.warning("[%d/%d] No rows returned for %r", i + 1, len(top_names), name)
@@ -99,6 +103,7 @@ async def _seed_top_items(top_names: list[str]) -> None:
                 _seeded_count += 1
     finally:
         _seeding_in_progress = False
+        _seeded_once = True
         logger.info("=== Seed task finished: %d seeded ===", _seeded_count)
 
 
@@ -156,8 +161,8 @@ async def screener(
         reverse=True,
     )[:SEED_WAVE_2]
 
-    # 3. If seeding hasn't started, kick it off in the background
-    if not _seeding_in_progress and ranked:
+    # 3. If seeding hasn't run yet this process lifetime, kick it off in the background
+    if not _seeding_in_progress and not _seeded_once and ranked:
         top_names = [name for name, _ in ranked]
         logger.info("Kicking off background seed for %d items", len(top_names))
         asyncio.create_task(_seed_top_items(top_names))
@@ -173,7 +178,7 @@ async def screener(
     #    then compute signals. Cache the full list so any limit/min_price is cheap.
     ranked_names = [name for name, _ in ranked]
     price_map = {name: price for name, price in ranked}
-    history_bulk = read_cached_bulk(ranked_names)
+    history_bulk = await asyncio.to_thread(read_cached_bulk, ranked_names)
     items_input = [
         (name, rows, price_map[name])
         for name, rows in history_bulk.items()
