@@ -24,3 +24,6 @@ CREATE INDEX IF NOT EXISTS idx_iph_fetched_at
 -- Run periodically (e.g. monthly) or add a pg_cron job:
 --   SELECT cron.schedule('cleanup-old-price-history', '0 3 1 * *',
 --     $$DELETE FROM item_price_history WHERE price_date < now() - interval '1 year'$$);
+
+-- Row Level Security — only the service_role (backend) reads/writes this table.
+ALTER TABLE item_price_history ENABLE ROW LEVEL SECURITY;

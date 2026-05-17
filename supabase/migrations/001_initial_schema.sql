@@ -44,3 +44,13 @@ create table if not exists price_alerts (
   is_active boolean default true,
   created_at timestamptz default now()
 );
+
+-- Row Level Security
+-- The frontend never queries Supabase tables directly — all data access goes
+-- through the FastAPI backend, which uses the service_role key (bypasses RLS).
+-- Enabling RLS with no policies denies access to the anon and authenticated
+-- roles, so leaking the publishable key from the frontend exposes nothing.
+alter table users               enable row level security;
+alter table inventory_items     enable row level security;
+alter table portfolio_snapshots enable row level security;
+alter table price_alerts        enable row level security;
