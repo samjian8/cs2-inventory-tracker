@@ -126,8 +126,8 @@ frontend/
 
 ## Known limitations
 
-This is a personal-use project that was made public for transparency, not
-a production-hardened product. Notable rough edges:
+This is a personal-use project that was made public for transparency. The following are
+some rough edges to note for the owner's future development:
 
 - **Next.js 14.x residual CVEs.** Pinned at 14.2.35 to clear the criticals,
   but several lower-severity issues (DoS, cache poisoning, SSRF in image
@@ -146,5 +146,3 @@ a production-hardened product. Notable rough edges:
 - **Single-user in practice.** The schema is multi-tenant and `user_id`
   is threaded through the backend, but no onboarding, billing, or rate
   limiting exists yet. Don't expose this to untrusted users as-is.
-
-More architectural detail, conventions, and gotchas live in `CLAUDE.md`.
