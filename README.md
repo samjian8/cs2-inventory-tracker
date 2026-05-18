@@ -24,7 +24,6 @@ Think "Robinhood for CS2 skins, with a stock screener built in."
 - ✅ Historical price caching + market screener (`/invest`)
 - ⏳ Discord price alerts, multi-user polish, monetization
 
-See `CLAUDE.md` for the full roadmap and architectural notes.
 
 ## Getting started
 
