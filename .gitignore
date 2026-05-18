@@ -213,6 +213,7 @@ __marimo__/
 # Node
 node_modules/
 .next/
+*.tsbuildinfo
 
 # Nested project directories (separate repos, not submodules)
 /resume-maker/
