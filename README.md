@@ -22,7 +22,7 @@ Think "Robinhood for CS2 skins, with a stock screener built in."
 - ✅ Daily portfolio snapshots (cron)
 - ✅ Cost basis entry, sortable inventory, per-item P&L
 - ✅ Historical price caching + market screener (`/invest`)
-- ⏳ Discord price alerts, multi-user polish, monetization
+- ⏳ Discord price alerts
 
 
 ## Getting started
